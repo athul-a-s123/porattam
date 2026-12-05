@@ -8,7 +8,8 @@ source.exclude_dirs = .venv,.pytest_cache,.git,tests,__pycache__,bin,.buildozer,
 version = 1.2.0
 
 # Pure-Android compatible stack (cv2 auto-falls back when absent)
-requirements = python3,pygame,pillow,numpy,websockets,sqlite3,openssl,certifi
+requirements = python3,hostpython3,pygame,sdl2,sdl2_image,sdl2_mixer,sdl2_ttf,pillow,numpy,websockets,sqlite3,openssl,certifi
+p4a.bootstrap = sdl2
 
 icon.filename = %(source.dir)s/assets/images/porattam_avatar_3d.png
 presplash.filename = %(source.dir)s/assets/images/tap_to_start.jpg
@@ -21,6 +22,7 @@ android.api = 33
 android.minapi = 24
 android.ndk = 25b
 android.archs = arm64-v8a,armeabi-v7a
+android.accept_sdk_license = True
 android.allow_backup = True
 
 [buildozer]
