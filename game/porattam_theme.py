@@ -4,7 +4,11 @@ import math
 from pathlib import Path
 from typing import Callable, Dict, List, Optional, Tuple
 
-import numpy as np
+try:
+    import numpy as np
+except ImportError:
+    np = None  # type: ignore[assignment]
+
 import pygame
 from PIL import Image, ImageDraw, ImageEnhance, ImageFilter, ImageFont, ImageOps
 
@@ -70,17 +74,32 @@ def _draw_palm_frond(
 
 def _build_mini_militia_palm_bg_pil(w: int, h: int, brightness: float = 1.0) -> Image.Image:
     """Deep dark indigo Mini Militia sky framed by tropical palm silhouettes."""
-    y_grad = np.linspace(0.0, 1.0, h, dtype=np.float32)[:, None]
-    x_grad = np.abs(np.linspace(-1.0, 1.0, w, dtype=np.float32))[None, :]
-    radial = np.clip(1.0 - (x_grad * 0.45 + (y_grad - 0.35) ** 2 * 0.85), 0.0, 1.0)
+    if np is not None:
+        y_grad = np.linspace(0.0, 1.0, h, dtype=np.float32)[:, None]
+        x_grad = np.abs(np.linspace(-1.0, 1.0, w, dtype=np.float32))[None, :]
+        radial = np.clip(1.0 - (x_grad * 0.45 + (y_grad - 0.35) ** 2 * 0.85), 0.0, 1.0)
 
-    r = np.clip((10 + 14 * radial) * brightness, 0, 255).astype(np.uint8)
-    g = np.clip((8 + 10 * radial) * brightness, 0, 255).astype(np.uint8)
-    b = np.clip((18 + 26 * radial) * brightness, 0, 255).astype(np.uint8)
-    rgb = np.stack([r, g, b], axis=2)
-    alpha = np.full((h, w, 1), 255, dtype=np.uint8)
-    rgba = np.concatenate([rgb, alpha], axis=2)
-    base = Image.fromarray(rgba, mode="RGBA")
+        r = np.clip((10 + 14 * radial) * brightness, 0, 255).astype(np.uint8)
+        g = np.clip((8 + 10 * radial) * brightness, 0, 255).astype(np.uint8)
+        b = np.clip((18 + 26 * radial) * brightness, 0, 255).astype(np.uint8)
+        rgb = np.stack([r, g, b], axis=2)
+        alpha = np.full((h, w, 1), 255, dtype=np.uint8)
+        rgba = np.concatenate([rgb, alpha], axis=2)
+        base = Image.fromarray(rgba, mode="RGBA")
+    else:
+        base = Image.new("RGBA", (w, h), (int(10 * brightness), int(8 * brightness), int(18 * brightness), 255))
+        gdraw = ImageDraw.Draw(base)
+        for step in range(10, 0, -1):
+            t = 1.0 - step / 10.0
+            rx = int((w * 0.56) * (step / 10.0))
+            ry = int((h * 0.48) * (step / 10.0))
+            col = (
+                max(0, min(255, int((10 + 14 * t) * brightness))),
+                max(0, min(255, int((8 + 10 * t) * brightness))),
+                max(0, min(255, int((18 + 26 * t) * brightness))),
+                255,
+            )
+            gdraw.ellipse((w // 2 - rx, int(h * 0.35) - ry, w // 2 + rx, int(h * 0.35) + ry), fill=col)
 
     draw = ImageDraw.Draw(base)
     sil = (4, 4, 8, 255)
@@ -142,10 +161,9 @@ def _build_porattam_avatar_watermark(w: int, h: int, logo_pil: Optional[Image.Im
     if logo_pil is not None:
         lw = 460
         lh = int(lw * (logo_pil.height / max(1, logo_pil.width)))
-        wm_logo = logo_pil.resize((lw, lh), Image.Resampling.LANCZOS)
-        arr = np.array(wm_logo, dtype=np.float32)
-        arr[:, :, 3] = arr[:, :, 3] * 0.22
-        wm_logo = Image.fromarray(np.clip(arr, 0, 255).astype(np.uint8), mode="RGBA")
+        wm_logo = logo_pil.resize((lw, lh), Image.Resampling.LANCZOS).convert("RGBA")
+        alpha_band = wm_logo.getchannel("A").point(lambda a: int(a * 0.22))
+        wm_logo.putalpha(alpha_band)
         layer.paste(wm_logo, (cx - lw // 2, cy - lh // 2), wm_logo)
 
     return layer
@@ -153,12 +171,22 @@ def _build_porattam_avatar_watermark(w: int, h: int, logo_pil: Optional[Image.Im
 
 def _clean_boot_fringe(hero: Image.Image) -> Image.Image:
     """Trim tiny bright/white fringe pixels around boot soles if present in cutout."""
-    arr = np.array(hero, dtype=np.uint8)
-    h = arr.shape[0]
-    bottom_zone = arr[int(h * 0.90) :, :, :]
-    near_white = (bottom_zone[:, :, 0] > 215) & (bottom_zone[:, :, 1] > 215) & (bottom_zone[:, :, 2] > 215)
-    bottom_zone[near_white, 3] = 0
-    return Image.fromarray(arr, mode="RGBA")
+    if np is not None:
+        arr = np.array(hero, dtype=np.uint8)
+        h = arr.shape[0]
+        bottom_zone = arr[int(h * 0.90) :, :, :]
+        near_white = (bottom_zone[:, :, 0] > 215) & (bottom_zone[:, :, 1] > 215) & (bottom_zone[:, :, 2] > 215)
+        bottom_zone[near_white, 3] = 0
+        return Image.fromarray(arr, mode="RGBA")
+    out = hero.copy()
+    px = out.load()
+    w, h = out.size
+    for yy in range(int(h * 0.90), h):
+        for xx in range(w):
+            r, g, b, a = px[xx, yy]
+            if r > 215 and g > 215 and b > 215:
+                px[xx, yy] = (r, g, b, 0)
+    return out
 
 
 def _build_porattam_menu_emblem(
@@ -637,7 +665,7 @@ class IntroSplash:
         self._cached_font_id = fid
         self._base_surf = base
         self._work_surf = base.copy()
-        self._orig_alpha = pygame.surfarray.array_alpha(base).astype(np.float32)
+        self._orig_alpha = pygame.surfarray.array_alpha(base).astype(np.float32) if np is not None else None
 
     def draw(
         self,
@@ -649,27 +677,51 @@ class IntroSplash:
         if self.finished:
             return
         self._ensure_text_cache(title_font)
-        assert self._base_surf is not None and self._work_surf is not None and self._orig_alpha is not None
+        assert self._base_surf is not None and self._work_surf is not None
 
         w = self._base_surf.get_width()
-        x = np.linspace(0.0, 1.0, w, dtype=np.float32)
+        h = self._base_surf.get_height()
         soft = 0.28
 
-        if self.elapsed < self.fade_in:
-            p = max(0.0, min(1.0, self.elapsed / max(0.01, self.fade_in)))
-            head = -soft + p * (1.0 + 2.0 * soft)
-            mask = np.clip((head - x) / soft, 0.0, 1.0)
-            mask = mask * mask * (3.0 - 2.0 * mask)
-        elif self.elapsed < self.fade_in + self.hold:
-            mask = np.ones_like(x)
-        else:
-            p = max(0.0, min(1.0, (self.elapsed - self.fade_in - self.hold) / max(0.01, self.fade_out)))
-            tail = -soft + p * (1.0 + 2.0 * soft)
-            mask = np.clip((x - tail) / soft, 0.0, 1.0)
-            mask = mask * mask * (3.0 - 2.0 * mask)
+        if np is not None and self._orig_alpha is not None:
+            x = np.linspace(0.0, 1.0, w, dtype=np.float32)
+            if self.elapsed < self.fade_in:
+                p = max(0.0, min(1.0, self.elapsed / max(0.01, self.fade_in)))
+                head = -soft + p * (1.0 + 2.0 * soft)
+                mask = np.clip((head - x) / soft, 0.0, 1.0)
+                mask = mask * mask * (3.0 - 2.0 * mask)
+            elif self.elapsed < self.fade_in + self.hold:
+                mask = np.ones_like(x)
+            else:
+                p = max(0.0, min(1.0, (self.elapsed - self.fade_in - self.hold) / max(0.01, self.fade_out)))
+                tail = -soft + p * (1.0 + 2.0 * soft)
+                mask = np.clip((x - tail) / soft, 0.0, 1.0)
+                mask = mask * mask * (3.0 - 2.0 * mask)
 
-        px_alpha = pygame.surfarray.pixels_alpha(self._work_surf)
-        px_alpha[:, :] = np.clip(self._orig_alpha * mask[:, None], 0, 255).astype(np.uint8)
-        del px_alpha
+            px_alpha = pygame.surfarray.pixels_alpha(self._work_surf)
+            px_alpha[:, :] = np.clip(self._orig_alpha * mask[:, None], 0, 255).astype(np.uint8)
+            del px_alpha
+            surface.blit(self._work_surf, self._work_surf.get_rect(center=(SCREEN_WIDTH // 2, SCREEN_HEIGHT // 2)))
+            return
 
+        # Pure SDL2 fallback (zero NumPy required, ideal for Android APK)
+        work = self._base_surf.copy()
+        mask_surf = pygame.Surface((w, h), pygame.SRCALPHA)
+        for col_x in range(0, w, 4):
+            xu = col_x / max(1, w - 1)
+            if self.elapsed < self.fade_in:
+                p = max(0.0, min(1.0, self.elapsed / max(0.01, self.fade_in)))
+                head = -soft + p * (1.0 + 2.0 * soft)
+                t = max(0.0, min(1.0, (head - xu) / soft))
+            elif self.elapsed < self.fade_in + self.hold:
+                t = 1.0
+            else:
+                p = max(0.0, min(1.0, (self.elapsed - self.fade_in - self.hold) / max(0.01, self.fade_out)))
+                tail = -soft + p * (1.0 + 2.0 * soft)
+                t = max(0.0, min(1.0, (xu - tail) / soft))
+            m = t * t * (3.0 - 2.0 * t)
+            a = int(255 * m)
+            pygame.draw.rect(mask_surf, (255, 255, 255, a), (col_x, 0, min(4, w - col_x), h))
+        work.blit(mask_surf, (0, 0), special_flags=pygame.BLEND_RGBA_MULT)
+        self._work_surf = work
         surface.blit(self._work_surf, self._work_surf.get_rect(center=(SCREEN_WIDTH // 2, SCREEN_HEIGHT // 2)))

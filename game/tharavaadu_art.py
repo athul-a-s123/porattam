@@ -2,11 +2,15 @@
 
 import math
 import random
-from typing import Dict, List, Tuple
+from typing import Dict, List, Optional, Tuple
 
-import numpy as np
+try:
+    import numpy as np
+except ImportError:
+    np = None  # type: ignore[assignment]
+
 import pygame
-from PIL import Image, ImageDraw, ImageFilter
+from PIL import Image, ImageChops, ImageDraw, ImageFilter, ImageOps
 
 from game.map import GameMap
 from settings import SCREEN_HEIGHT, SCREEN_WIDTH
@@ -17,7 +21,33 @@ def _pil_to_surface(img: Image.Image) -> pygame.Surface:
     return pygame.image.fromstring(rgba.tobytes(), rgba.size, "RGBA").convert_alpha()
 
 
-def _noise_grid(w: int, h: int, scale: int, seed: int) -> np.ndarray:
+def _noise_grid_pil(w: int, h: int, scale: int, seed: int) -> Image.Image:
+    rng = random.Random(seed)
+    gw = max(2, w // max(2, scale) + 2)
+    gh = max(2, h // max(2, scale) + 2)
+    raw = bytes(rng.randrange(0, 256) for _ in range(gw * gh))
+    return Image.frombytes("L", (gw, gh), raw).resize((w, h), Image.Resampling.BICUBIC)
+
+
+def _shade_rgba_fallback(
+    w: int,
+    h: int,
+    top_col: Tuple[int, int, int],
+    bot_col: Tuple[int, int, int],
+    mask: Image.Image,
+    seed: int,
+    scale: int = 16,
+) -> Image.Image:
+    grad_l = Image.linear_gradient("L").resize((w, h), Image.Resampling.BILINEAR)
+    colored = ImageOps.colorize(grad_l, black=top_col, white=bot_col).convert("RGB")
+    noise_l = _noise_grid_pil(w, h, scale, seed)
+    noise_rgb = ImageOps.colorize(noise_l, black=(108, 108, 108), white=(148, 148, 148)).convert("RGB")
+    blended = ImageChops.overlay(colored, noise_rgb).convert("RGBA")
+    blended.putalpha(mask)
+    return blended
+
+
+def _noise_grid(w: int, h: int, scale: int, seed: int) -> "np.ndarray":
     """Smooth bilinear value-noise grid in [0, 1] for organic rock, bark, and foliage shading."""
     rng = np.random.default_rng(seed)
     gw = max(2, w // max(2, scale) + 2)
@@ -129,15 +159,18 @@ class TharavaaduAssets:
 
         mask = Image.new("L", (w, h), 0)
         ImageDraw.Draw(mask).polygon(pts, fill=255)
-        noise = _noise_grid(w, h, 22, seed)
-        grad = np.zeros((h, w, 4), dtype=np.uint8)
-        y_frac = np.linspace(0.0, 1.0, h, dtype=np.float32)[:, None]
-        for c in range(3):
-            base = top_col[c] + (bot_col[c] - top_col[c]) * y_frac
-            shaded = np.clip(base + (noise - 0.5) * 26.0, 0, 255)
-            grad[:, :, c] = shaded.astype(np.uint8)
-        grad[:, :, 3] = np.asarray(mask, dtype=np.uint8)
-        img = Image.fromarray(grad, mode="RGBA")
+        if np is not None:
+            noise = _noise_grid(w, h, 22, seed)
+            grad = np.zeros((h, w, 4), dtype=np.uint8)
+            y_frac = np.linspace(0.0, 1.0, h, dtype=np.float32)[:, None]
+            for c in range(3):
+                base = top_col[c] + (bot_col[c] - top_col[c]) * y_frac
+                shaded = np.clip(base + (noise - 0.5) * 26.0, 0, 255)
+                grad[:, :, c] = shaded.astype(np.uint8)
+            grad[:, :, 3] = np.asarray(mask, dtype=np.uint8)
+            img = Image.fromarray(grad, mode="RGBA")
+        else:
+            img = _shade_rgba_fallback(w, h, top_col, bot_col, mask, seed, scale=22)
         draw = ImageDraw.Draw(img)
 
         if temple:
@@ -295,15 +328,18 @@ class TharavaaduAssets:
         pts = [(6, h - 2), (10, int(h * 0.44)), (int(w * 0.32), 8), (int(w * 0.68), 6), (w - 8, int(h * 0.45)), (w - 4, h - 2)]
         mask = Image.new("L", (w, h), 0)
         ImageDraw.Draw(mask).polygon(pts, fill=255)
-        n = _noise_grid(w, h, 8, 50 + variant)
-        arr = np.zeros((h, w, 4), dtype=np.uint8)
-        y_f = np.linspace(0.0, 1.0, h, dtype=np.float32)[:, None]
-        shade = 1.15 - y_f * 0.45 + (n - 0.5) * 0.35
-        arr[:, :, 0] = np.clip(98 * shade, 0, 255).astype(np.uint8)
-        arr[:, :, 1] = np.clip(90 * shade, 0, 255).astype(np.uint8)
-        arr[:, :, 2] = np.clip(78 * shade, 0, 255).astype(np.uint8)
-        arr[:, :, 3] = np.asarray(mask, dtype=np.uint8)
-        img = Image.fromarray(arr, mode="RGBA")
+        if np is not None:
+            n = _noise_grid(w, h, 8, 50 + variant)
+            arr = np.zeros((h, w, 4), dtype=np.uint8)
+            y_f = np.linspace(0.0, 1.0, h, dtype=np.float32)[:, None]
+            shade = 1.15 - y_f * 0.45 + (n - 0.5) * 0.35
+            arr[:, :, 0] = np.clip(98 * shade, 0, 255).astype(np.uint8)
+            arr[:, :, 1] = np.clip(90 * shade, 0, 255).astype(np.uint8)
+            arr[:, :, 2] = np.clip(78 * shade, 0, 255).astype(np.uint8)
+            arr[:, :, 3] = np.asarray(mask, dtype=np.uint8)
+            img = Image.fromarray(arr, mode="RGBA")
+        else:
+            img = _shade_rgba_fallback(w, h, (112, 102, 88), (68, 62, 54), mask, 50 + variant, scale=8)
         draw = ImageDraw.Draw(img)
         # Mossy sunlit top cap
         draw.chord((int(w * 0.16), 4, int(w * 0.84), int(h * 0.48)), start=180, end=360, fill=(76, 134, 48, 235))
@@ -372,17 +408,20 @@ class TharavaaduAssets:
             poly.extend([(w - 2, total_h), (2, total_h)])
         mdraw.polygon(poly, fill=255)
 
-        n_coarse = _noise_grid(w, total_h, 16, w + h)
-        n_fine = _noise_grid(w, total_h, 5, w * 3 + h)
-        arr = np.zeros((total_h, w, 4), dtype=np.uint8)
-        yf = np.linspace(0.0, 1.0, total_h, dtype=np.float32)[:, None]
-        # Top-down sunlit illumination fading into deep rocky shadow underneath
-        light = 1.24 - yf * 0.58 + (n_coarse - 0.5) * 0.48 + (n_fine - 0.5) * 0.24
-        arr[:, :, 0] = np.clip(92 * light, 18, 255).astype(np.uint8)
-        arr[:, :, 1] = np.clip(80 * light, 16, 255).astype(np.uint8)
-        arr[:, :, 2] = np.clip(64 * light, 12, 255).astype(np.uint8)
-        arr[:, :, 3] = np.asarray(mask, dtype=np.uint8)
-        img = Image.fromarray(arr, mode="RGBA")
+        if np is not None:
+            n_coarse = _noise_grid(w, total_h, 16, w + h)
+            n_fine = _noise_grid(w, total_h, 5, w * 3 + h)
+            arr = np.zeros((total_h, w, 4), dtype=np.uint8)
+            yf = np.linspace(0.0, 1.0, total_h, dtype=np.float32)[:, None]
+            # Top-down sunlit illumination fading into deep rocky shadow underneath
+            light = 1.24 - yf * 0.58 + (n_coarse - 0.5) * 0.48 + (n_fine - 0.5) * 0.24
+            arr[:, :, 0] = np.clip(92 * light, 18, 255).astype(np.uint8)
+            arr[:, :, 1] = np.clip(80 * light, 16, 255).astype(np.uint8)
+            arr[:, :, 2] = np.clip(64 * light, 12, 255).astype(np.uint8)
+            arr[:, :, 3] = np.asarray(mask, dtype=np.uint8)
+            img = Image.fromarray(arr, mode="RGBA")
+        else:
+            img = _shade_rgba_fallback(w, total_h, (112, 98, 78), (58, 50, 40), mask, w + h, scale=12)
         draw = ImageDraw.Draw(img)
 
         # Rock facet cracks & moss patches

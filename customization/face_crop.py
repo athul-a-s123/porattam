@@ -6,10 +6,10 @@ from typing import Optional, Tuple
 
 try:
     import cv2  # Optional on Android/APK builds
+    import numpy as np
 except ImportError:
     cv2 = None  # type: ignore[assignment]
-
-import numpy as np
+    np = None  # type: ignore[assignment]
 from PIL import Image, ImageDraw, ImageFilter, ImageOps
 
 from settings import CHARACTERS_DIR
